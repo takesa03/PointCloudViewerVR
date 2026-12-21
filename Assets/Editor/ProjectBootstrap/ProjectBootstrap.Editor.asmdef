@@ -1,0 +1,6 @@
+{
+  "name": "ProjectBootstrap.Editor",
+  "includePlatforms": ["Editor"],
+  "references": [],
+  "autoReferenced": false
+}

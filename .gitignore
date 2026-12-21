@@ -1,0 +1,45 @@
+# Unity が生成するフォルダ
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Bb]uild/
+/[Bb]uilds/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+/[Mm]emoryCaptures/
+/[Rr]ecordings/
+
+# ビルド出力（bin/PointCloudData はデータ本体へのジャンクション）
+/bin/
+
+# 点群データ（計約5GB）は git に入れない
+/PointCloudData/
+
+# 移行時に外したファイルの退避場所
+/_hold/
+
+# IDE が生成するファイル
+.vs/
+.vscode/
+.idea/
+*.csproj
+*.sln
+*.suo
+*.user
+*.pidb
+*.booproj
+*.svd
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
+
+# その他
+*.apk
+*.aab
+*.unitypackage
+crashlytics-build.properties
+screenshot_*.jpg
+
+# ショートカット
+*.lnk
