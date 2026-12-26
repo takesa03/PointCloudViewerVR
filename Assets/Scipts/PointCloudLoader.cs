@@ -6,7 +6,18 @@ using UnityEngine;
 public class PointCloudLoader : MonoBehaviour {
     [SerializeField] Transform xrRig;      // 視点を動かす対象（XR Origin）
     [SerializeField] Shader pointShader;
-    [Range(0, 1000)] public float PointRadius = 400; // 点の四角形の半幅（1m 先でのピクセル数）
+    public const float MaxPointRadius = 5000;
+    [Range(0, MaxPointRadius)] public float PointRadius = 400; // 点の半幅（1m 先でのピクセル数）
+
+    // 点の形
+    public enum PointShape { Square, Circle, Sphere }
+    [SerializeField] PointShape shape = PointShape.Square;
+    public PointShape Shape => shape;
+    public void CycleShape() {
+        shape = (PointShape)(((int)shape + 1) % 3);
+        Debug.Log($"PointShape -> {shape}");
+    }
+    static readonly int AlphaToMaskId = Shader.PropertyToID("_AlphaToMask");
 
     const int Float3Stride = 3 * sizeof(float);
     static readonly int PositionsId = Shader.PropertyToID("_Positions");
@@ -47,6 +58,9 @@ public class PointCloudLoader : MonoBehaviour {
     [SerializeField, Range(0.0001f, 1f)] float farMinFraction = 0.002f; // 遠景で残す点の最小割合
     [SerializeField] float farMaxSizeScale = 3f; // 遠景で間引いたぶん点を大きくする上限
     const float CameraFarClip = 30000f; // カメラの描画距離（遠景は間引きで表現するので十分遠くまで描く）
+    // 手前側の限界。1cm だと奥（数十 km）との比が大きすぎて float の誤差で奥の限界面がずれ、
+    // VR で頭の向きによって遠景が欠ける
+    const float CameraNearClip = 0.1f;
     static readonly float[] FarDistanceLevels = { 1000f, 2500f, 5000f, 0f }; // 0 = 追加の間引きなし
     public float FarDistance => farDistance;
     public void CycleFarDistance() {
@@ -216,10 +230,27 @@ public class PointCloudLoader : MonoBehaviour {
         return b;
     }
 
+    // 光線が指している点と、ある場所のまわりで一番高い点の高さ（どちらもワールド座標。ジャンプ用）
+    public bool Raycast(Ray ray, float maxDistance, out Vector3 hit) {
+        ray.origin -= transform.position;
+        bool found = PointPicker.Raycast(pts.positions, blocks, ray, maxDistance, out hit);
+        hit += transform.position;
+        return found;
+    }
+
+    public bool HighestAround(Vector3 center, float radius, out float top) {
+        bool found = PointPicker.HighestAround(pts.positions, blocks, center - transform.position, radius, out top);
+        top += transform.position.y;
+        return found;
+    }
+
     // 読み込んだデータの範囲の中央が正面に見えるよう、データの手前上空へ視点を移す
     void FrameData() {
         var cam = Camera.main;
-        if (cam) cam.farClipPlane = Mathf.Max(cam.farClipPlane, CameraFarClip);
+        if (cam) {
+            cam.nearClipPlane = CameraNearClip;
+            cam.farClipPlane = Mathf.Max(cam.farClipPlane, CameraFarClip);
+        }
         if (!cam || !xrRig || blocks == null || blocks.blocks.Length == 0) return;
         var b = DataBounds();
         b.center += transform.position;
@@ -272,23 +303,40 @@ public class PointCloudLoader : MonoBehaviour {
 
     // 通常の不透明描画の流れで描く（OnRenderObject だと最後に描かれ、UI パネルを上書きしてしまう）
     void Update() {
-        if (HasData) DrawBlocks();
+        if (!HasData) return;
+        KeepNearOrigin();
+        DrawBlocks();
     }
+
+    // 視点が原点から離れたら、視点と点群を同じだけ動かして原点付近に戻す（見た目は変わらない）
+    //  float は原点から 10km で約 1mm 刻みになり、そこに置いたコントローラーなどの細かい物が震え、形も崩れるため
+    const float RecenterDistance = 100f;
+    void KeepNearOrigin() {
+        Vector3 p = xrRig.position;
+        if (p.sqrMagnitude < RecenterDistance * RecenterDistance) return;
+        // 整数 m 単位でずらし、繰り返しても誤差がたまらないようにする
+        var shift = new Vector3(Mathf.Round(p.x), Mathf.Round(p.y), Mathf.Round(p.z));
+        xrRig.position = p - shift;
+        transform.position -= shift;
+    }
+
+    // ワールド座標と点群の座標の変換（ワールド座標は KeepNearOrigin で変わるので、場所を覚えるときは点群の座標にする）
+    public Vector3 WorldToCloud(Vector3 p) => p - transform.position;
+    public Vector3 CloudToWorld(Vector3 p) => p + transform.position;
 
     // ブロックごとに描く。視界外のブロックは Bounds により Unity が省く（VR の両目にも対応）
     // 遠いブロックほど先頭の一部の点だけを描き、そのぶん点を大きくして密度を保つ
     void DrawBlocks() {
         var cam = Camera.main;
         Vector3 eye = cam ? cam.transform.position : transform.position;
-        // 1ラジアンあたりのピクセル数（焦点距離）
-        float pixelH = UnityEngine.XR.XRSettings.enabled && UnityEngine.XR.XRSettings.eyeTextureHeight > 0
-            ? UnityEngine.XR.XRSettings.eyeTextureHeight : (cam ? cam.pixelHeight : Screen.height);
-        float fov = cam ? cam.fieldOfView : 90f;
-        float focal = pixelH / (2f * Mathf.Tan(fov * 0.5f * Mathf.Deg2Rad));
+        float focal = FocalPixels(cam);
         Vector3 offset = transform.position;
         int drawn = 0;
         pointMaterial.SetFloat(HalfWidthId, PointRadius);
         pointMaterial.SetVector(CloudOffsetId, offset);
+        SetKeyword("POINT_CIRCLE", shape == PointShape.Circle);
+        SetKeyword("POINT_SPHERE", shape == PointShape.Sphere);
+        pointMaterial.SetFloat(AlphaToMaskId, shape != PointShape.Square && msaa > 1 ? 1f : 0f);
         var list = blocks.blocks;
         for (int i = 0; i < list.Length; i++) {
             var b = list[i];
@@ -330,6 +378,21 @@ public class PointCloudLoader : MonoBehaviour {
             Debug.Log($"LOD: drawing {drawn} / {pts.Count} points ({100.0 * drawn / pts.Count:F1}%), fps={1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
         }
     }
+    // 1ラジアンあたりのピクセル数（焦点距離）
+    static float FocalPixels(Camera cam) {
+        float pixelH = UnityEngine.XR.XRSettings.enabled && UnityEngine.XR.XRSettings.eyeTextureHeight > 0
+            ? UnityEngine.XR.XRSettings.eyeTextureHeight : (cam ? cam.pixelHeight : Screen.height);
+        float fov = cam ? cam.fieldOfView : 90f;
+        return pixelH / (2f * Mathf.Tan(fov * 0.5f * Mathf.Deg2Rad));
+    }
+
+    // 描いている点の半幅（m）。点は中心からこの分だけ上にもはみ出して見える
+    public float PointHalfSize => PointRadius / FocalPixels(Camera.main);
+
+    void SetKeyword(string keyword, bool on) {
+        if (on) pointMaterial.EnableKeyword(keyword); else pointMaterial.DisableKeyword(keyword);
+    }
+
     float nextLodLog;
 
     void OnDisable() => ReleaseBuffers();

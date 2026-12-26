@@ -10,7 +10,9 @@ public class ControllerManager : MonoBehaviour {
     [SerializeField] GameObject panelCanvas; // 文字パネル（ワールド空間の Canvas）
     [SerializeField] Text panelText;
     [SerializeField] string defaultFile = "fsw_export_0.3"; // 起動時の一覧で最初に選んでおくデータ
-    [SerializeField] float step = 10f;
+    [SerializeField] float step = 10f;              // 点の大きさを1回で変える量
+    [SerializeField] float holdDelay = 0.4f;        // 長押しとみなすまでの時間（秒）
+    [SerializeField] float holdRate = 0.8f;         // 長押し中に1秒で変える割合（大きいほど速く変わる）
     [SerializeField] float panelDistance = 1.0f; // パネルを表示する距離（m）
 
     // データ選択：起動時と、左グリップ／L で一覧を開く。スティック上下／矢印で選び、左トリガー（または A）／Enter で読み込み、B で閉じる
@@ -22,8 +24,17 @@ public class ControllerManager : MonoBehaviour {
     private int selected;
     private float navRepeatAt;
     private bool wasLoading;
+    private bool panelPinned;      // 起動時の一覧の位置を固定したか
+    private float trackedTime;
+    private int trackedFrames;
+    // 情報パネルの FPS 表示（0.5 秒ごとの平均）
+    private bool infoShown;
+    private int fpsFrames;
+    private float fpsTime;
+    private float fps;
     private int defaultFontSize;
     private FlyLocomotion locomotion;
+    private JumpLocomotion jump;
     const int VisibleRows = 12;
     // 一覧表示中は、文字の枠をパネル全体に広げて大きな文字で表示する
     [SerializeField] Vector2 selectorTextSize = new Vector2(8800, 6000);
@@ -32,8 +43,8 @@ public class ControllerManager : MonoBehaviour {
     private TextAnchor defaultAlignment;
     private GameObject selectorBackground; // 一覧の後ろに敷く半透明の背景
     // 情報パネル（B ボタン）：元の背景を少し広げて表示する
-    [SerializeField] Vector2 infoPanelSize = new Vector2(300, 125);
-    [SerializeField] Vector2 infoTextSize = new Vector2(2900, 1200);
+    [SerializeField] Vector2 infoPanelSize = new Vector2(300, 196);
+    [SerializeField] Vector2 infoTextSize = new Vector2(2900, 1890);
     private RectTransform panelRect;   // 文字の後ろの元の背景（Panel）
     private Image panelImage;
     private Vector2 defaultPanelSize;
@@ -41,6 +52,9 @@ public class ControllerManager : MonoBehaviour {
     // X/Y：左手コントローラー、B：右手コントローラー
     private InputAction smallerAction;
     private InputAction largerAction;
+    private InputAction shapeAction; // 点の形：X と Y の同時押し／C
+    private float sizeHoldStart, sizeAtPress, sizeExact;
+    private bool sizeLocked;         // 同時押しのあと、両方離すまで大きさを変えない
     private InputAction toggleAction;
     // 終了：左手メニューボタン／Esc（ヘッドセット側で終了しても Windows 側のアプリが残るため）
     private InputAction quitAction;
@@ -60,6 +74,9 @@ public class ControllerManager : MonoBehaviour {
         largerAction = new InputAction("Larger", InputActionType.Button);
         largerAction.AddBinding("<XRController>{LeftHand}/secondaryButton");
         largerAction.AddBinding("<Keyboard>/y");
+
+        shapeAction = new InputAction("CycleShape", InputActionType.Button);
+        shapeAction.AddBinding("<Keyboard>/c");
 
         toggleAction = new InputAction("ToggleUI", InputActionType.Button);
         toggleAction.AddBinding("<XRController>{RightHand}/secondaryButton");
@@ -109,6 +126,7 @@ public class ControllerManager : MonoBehaviour {
         panelImage = panelRect ? panelRect.GetComponent<Image>() : null;
         if (panelRect) defaultPanelSize = panelRect.sizeDelta;
         locomotion = FindAnyObjectByType<FlyLocomotion>();
+        jump = FindAnyObjectByType<JumpLocomotion>();
         // 起動引数 -pts があればそのファイルを読み込む。なければデータの一覧を出して選んでもらう
         string arg = PointCloudLoader.CommandLineFile();
         if (arg != null) loader.Load(arg);
@@ -131,6 +149,7 @@ public class ControllerManager : MonoBehaviour {
     void OnEnable() {
         smallerAction.Enable();
         largerAction.Enable();
+        shapeAction.Enable();
         toggleAction.Enable();
         quitAction.Enable();
         vignetteAction.Enable();
@@ -145,6 +164,7 @@ public class ControllerManager : MonoBehaviour {
     void OnDisable() {
         smallerAction.Disable();
         largerAction.Disable();
+        shapeAction.Disable();
         toggleAction.Disable();
         quitAction.Disable();
         vignetteAction.Disable();
@@ -162,6 +182,8 @@ public class ControllerManager : MonoBehaviour {
             Application.Quit();
             return;
         }
+
+        UpdateFps();
 
         if (selecting) {
             UpdateSelector();
@@ -188,7 +210,8 @@ public class ControllerManager : MonoBehaviour {
             return;
         }
 
-        if (vignetteAction.WasPressedThisFrame()) {
+        // ジャンプ先を狙っている間の A は、着地のしかたの切り替え（JumpLocomotion）に使う
+        if (vignetteAction.WasPressedThisFrame() && !(jump && jump.Aiming)) {
             ToggleVignette();
         }
 
@@ -207,15 +230,7 @@ public class ControllerManager : MonoBehaviour {
             ShowInfoPanel();
         }
 
-        if (smallerAction.WasPressedThisFrame()) {
-            loader.PointRadius = Mathf.Max(0, loader.PointRadius - step);
-            ShowInfoPanel();
-        }
-
-        if (largerAction.WasPressedThisFrame()) {
-            loader.PointRadius = Mathf.Min(1000, loader.PointRadius + step);
-            ShowInfoPanel();
-        }
+        UpdatePointSize();
 
         // 以前は開く処理と閉じる処理が同時に動いていたため、開閉の切り替えにする
         if (toggleAction.WasPressedThisFrame()) {
@@ -225,6 +240,58 @@ public class ControllerManager : MonoBehaviour {
                 ShowInfoPanel();
             }
         }
+    }
+
+    // X/Y：押すたびに少しずつ、長押しで連続して点の大きさを変える。同時押しで点の形を切り替える
+    private void UpdatePointSize() {
+        if (shapeAction.WasPressedThisFrame()) CycleShape();
+
+        bool down = smallerAction.IsPressed(), up = largerAction.IsPressed();
+        if (!down && !up) { sizeLocked = false; return; }
+        if (sizeLocked) return;
+        if (down && up) {
+            // 2つ目を押すまでに変わった分を戻してから切り替える
+            loader.PointRadius = sizeAtPress;
+            sizeLocked = true;
+            CycleShape();
+            return;
+        }
+
+        float dir = up ? 1f : -1f;
+        if (smallerAction.WasPressedThisFrame() || largerAction.WasPressedThisFrame()) {
+            sizeAtPress = loader.PointRadius;
+            sizeHoldStart = Time.unscaledTime;
+            sizeExact = SetPointSize(loader.PointRadius + dir * step);
+        } else if (Time.unscaledTime - sizeHoldStart >= holdDelay) {
+            // 大きいほど速く変え、10 から 5000 まで無理なく届くようにする
+            sizeExact += dir * Mathf.Max(100f, sizeExact * holdRate) * Time.unscaledDeltaTime;
+            sizeExact = Mathf.Clamp(sizeExact, step, PointCloudLoader.MaxPointRadius);
+            SetPointSize(Mathf.Round(sizeExact / step) * step);
+        }
+    }
+
+    private float SetPointSize(float value) {
+        value = Mathf.Clamp(value, step, PointCloudLoader.MaxPointRadius);
+        if (value != loader.PointRadius || !infoShown) {
+            loader.PointRadius = value;
+            ShowInfoPanel();
+        }
+        return value;
+    }
+
+    private void CycleShape() {
+        loader.CycleShape();
+        ShowInfoPanel();
+    }
+
+    private void UpdateFps() {
+        fpsFrames++;
+        fpsTime += Time.unscaledDeltaTime;
+        if (fpsTime < 0.5f) return;
+        fps = fpsFrames / fpsTime;
+        fpsFrames = 0;
+        fpsTime = 0f;
+        if (infoShown && panelCanvas.activeSelf) panelText.text = InfoText();
     }
 
     // ---- データ選択 ----
@@ -237,6 +304,7 @@ public class ControllerManager : MonoBehaviour {
             string.Equals(System.IO.Path.GetFullPath(f), System.IO.Path.GetFullPath(current), System.StringComparison.OrdinalIgnoreCase)));
         selecting = true;
         if (locomotion) locomotion.enabled = false; // 選択中はスティックを一覧の操作に使う
+        if (jump) jump.Suspended = true;            // トリガーは決定に使う
         navRepeatAt = 0;
         PlacePanelInFront();
         RenderSelector();
@@ -245,13 +313,30 @@ public class ControllerManager : MonoBehaviour {
     private void CloseSelector() {
         selecting = false;
         if (locomotion) locomotion.enabled = true;
+        if (jump) jump.Suspended = false;
         RestoreTextLayout();
         panelCanvas.SetActive(false);
     }
 
+    // 起動直後はヘッドセットの位置がまだ反映されていないため、位置が取れるまで頭に合わせて置き直し、取れたらすぐ固定する
+    private void PinStartupPanel() {
+        if (panelPinned) return;
+        PlacePanelInFront();
+        bool ready = !UnityEngine.XR.XRSettings.isDeviceActive;
+        if (!ready) {
+            var hmd = UnityEngine.XR.InputDevices.GetDeviceAtXRNode(UnityEngine.XR.XRNode.Head);
+            ready = hmd.isValid && hmd.TryGetFeatureValue(UnityEngine.XR.CommonUsages.isTracked, out bool tracked) && tracked;
+        }
+        trackedTime = ready ? trackedTime + Time.unscaledDeltaTime : 0f;
+        trackedFrames = ready ? trackedFrames + 1 : 0;
+        if ((trackedFrames >= 5 && trackedTime >= 0.2f) || Time.timeSinceLevelLoad >= 3f) {
+            panelPinned = true;
+            Debug.Log($"Startup panel pinned at {Time.timeSinceLevelLoad:F2}s (tracked={ready})");
+        }
+    }
+
     private void UpdateSelector() {
-        // 起動直後はヘッドセットの位置がまだ反映されていないため、しばらく頭の位置に合わせて置き直す
-        if (Time.timeSinceLevelLoad < 3f) PlacePanelInFront();
+        PinStartupPanel();
         bool canCancel = loader.HasData; // 何も表示していないときは閉じられない
         if (canCancel && (toggleAction.WasPressedThisFrame() || selectorAction.WasPressedThisFrame())) {
             CloseSelector();
@@ -274,6 +359,7 @@ public class ControllerManager : MonoBehaviour {
             string path = files[selected];
             selecting = false;
             if (locomotion) locomotion.enabled = true;
+            if (jump) jump.Suspended = false;
             RestoreTextLayout();
             loader.Load(path);
         }
@@ -345,6 +431,7 @@ public class ControllerManager : MonoBehaviour {
     }
 
     private void RestoreTextLayout() {
+        infoShown = false;
         ShowSelectorBackground(false);
         if (panelImage) panelImage.enabled = true;
         if (panelRect) panelRect.sizeDelta = defaultPanelSize;
@@ -372,10 +459,15 @@ public class ControllerManager : MonoBehaviour {
     private void ShowInfoPanel() {
         if (!panelCanvas.activeSelf) PlacePanelInFront();
         panelCanvas.SetActive(true);
+        UseInfoLayout();
+        infoShown = true;
+        panelText.text = InfoText();
+    }
+
+    private string InfoText() {
         string tunneling = vignette ? (vignette.activeSelf ? "ON" : "OFF") : "ON";
         string msaa = loader.Msaa <= 1 ? "OFF" : loader.Msaa + "x";
-        UseInfoLayout();
         string data = System.IO.Path.GetFileNameWithoutExtension(loader.CurrentFile);
-        panelText.text = $"Data: {data} (L-Grip)\nPoint Size: {loader.PointRadius}\nTunneling: {tunneling} (A)\nMSAA: {msaa} (L-Stick click)\nPoints/Pixel: {(loader.PointsPerPixel > 0 ? loader.PointsPerPixel.ToString() : "ALL")} (R-Stick click)\nFar Thinning: {(loader.FarDistance > 0 ? loader.FarDistance + "m" : "OFF")} (R-Grip)\n(Press B to close)   v{Application.version}";
+        return $"FPS: {fps:F0}\nData: {data} (L-Grip)\nPoint Size: {loader.PointRadius} (X / Y)\nPoint Shape: {loader.Shape} (X + Y)\nTunneling: {tunneling} (A)\nMSAA: {msaa} (L-Stick click)\nPoints/Pixel: {(loader.PointsPerPixel > 0 ? loader.PointsPerPixel.ToString() : "ALL")} (R-Stick click)\nFar Thinning: {(loader.FarDistance > 0 ? loader.FarDistance + "m" : "OFF")} (R-Grip)\nJump: hold R-Trigger [{(jump ? jump.ModeName : "-")}] (+A)\nJump Back: L-Trigger\n(Press B to close)   v{Application.version}";
     }
 }

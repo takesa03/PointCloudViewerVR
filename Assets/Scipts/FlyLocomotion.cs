@@ -115,6 +115,13 @@ public class FlyLocomotion : MonoBehaviour, ITunnelingVignetteProvider
         SetVignette(moving);
     }
 
+    // 勢いを消す（ジャンプした直後に流れないように）
+    public void Stop()
+    {
+        velocity = Vector3.zero;
+        yawSpeed = 0f;
+    }
+
     // リグ（体）を基準にした右手の水平方向の角度。リグが回転しても変わらない
     float HandLocalYaw()
     {
