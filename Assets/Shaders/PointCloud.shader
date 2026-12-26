@@ -104,8 +104,8 @@ Shader "Custom/PointCloud" {
                 float nz = sqrt(saturate(1 - r2));
                 float w = max(p.sphere.x - p.sphere.y * nz, p.sphere.x * 0.1);
                 depth = p.pos.z + max(0, UNITY_MATRIX_P._m23 * (1 / w - 1 / p.sphere.x));
-                // 斜め上からの光。平均の明るさは元の色とほぼ同じ。小さい点は陰影を弱める
-                half shade = 0.6 + 0.8 * saturate(dot(float3(p.disc.xy, nz), float3(-0.3, 0.6, 0.742)));
+                // 正面からの光（縁ほど暗い）。球が重なっても元の色の明るさからずれにくい。小さい点は陰影を弱める
+                half shade = 0.5 + 0.75 * nz;
                 shade = lerp(1, shade, saturate((p.disc.z - 1.5) / 2.5));
                 return half4(p.color.rgb * shade, a);
             }
