@@ -61,6 +61,9 @@ public class ControllerManager : MonoBehaviour {
     // トンネリング（移動中の周辺減光）の ON/OFF：右手 A ボタン／T
     private InputAction vignetteAction;
     private GameObject vignette;
+    private bool vignetteToggled;    // いま押している A でトンネリングを切り替えたか
+    // 面の向きで付ける明暗（なし→弱→中）：A と B の同時押し／N
+    private InputAction lightAction;
     // 表示の比較用：左スティック押し込み／M で MSAA（なし→2x→4x）、右スティック押し込み／P で 1ピクセルあたりの点数（4→6→間引きなし）
     private InputAction msaaAction;
     private InputAction densityAction;
@@ -89,6 +92,9 @@ public class ControllerManager : MonoBehaviour {
         vignetteAction = new InputAction("ToggleVignette", InputActionType.Button);
         vignetteAction.AddBinding("<XRController>{RightHand}/primaryButton");
         vignetteAction.AddBinding("<Keyboard>/t");
+
+        lightAction = new InputAction("CycleLighting", InputActionType.Button);
+        lightAction.AddBinding("<Keyboard>/n");
 
         msaaAction = new InputAction("CycleMsaa", InputActionType.Button);
         msaaAction.AddBinding("<XRController>{LeftHand}/{Primary2DAxisClick}");
@@ -153,6 +159,7 @@ public class ControllerManager : MonoBehaviour {
         toggleAction.Enable();
         quitAction.Enable();
         vignetteAction.Enable();
+        lightAction.Enable();
         msaaAction.Enable();
         densityAction.Enable();
         farAction.Enable();
@@ -168,6 +175,7 @@ public class ControllerManager : MonoBehaviour {
         toggleAction.Disable();
         quitAction.Disable();
         vignetteAction.Disable();
+        lightAction.Disable();
         msaaAction.Disable();
         densityAction.Disable();
         farAction.Disable();
@@ -211,8 +219,20 @@ public class ControllerManager : MonoBehaviour {
         }
 
         // ジャンプ先を狙っている間の A は、着地のしかたの切り替え（JumpLocomotion）に使う
-        if (vignetteAction.WasPressedThisFrame() && !(jump && jump.Aiming)) {
-            ToggleVignette();
+        bool aiming = jump && jump.Aiming;
+        bool pressA = vignetteAction.WasPressedThisFrame(), pressB = toggleAction.WasPressedThisFrame();
+        bool both = !aiming && ((pressA && toggleAction.IsPressed()) || (pressB && vignetteAction.IsPressed()));
+        if (both) {
+            // 先に押した A でトンネリングが変わっていたら元に戻す
+            if (!pressA && vignetteToggled) ToggleVignette();
+            vignetteToggled = false;
+        } else if (pressA) {
+            vignetteToggled = !aiming;
+            if (!aiming) ToggleVignette();
+        }
+        if (both || lightAction.WasPressedThisFrame()) {
+            loader.CycleLighting();
+            ShowInfoPanel();
         }
 
         if (msaaAction.WasPressedThisFrame()) {
@@ -233,7 +253,7 @@ public class ControllerManager : MonoBehaviour {
         UpdatePointSize();
 
         // 以前は開く処理と閉じる処理が同時に動いていたため、開閉の切り替えにする
-        if (toggleAction.WasPressedThisFrame()) {
+        if (pressB && !both) {
             if (panelCanvas.activeSelf) {
                 panelCanvas.SetActive(false);
             } else {
@@ -466,8 +486,10 @@ public class ControllerManager : MonoBehaviour {
 
     private string InfoText() {
         string tunneling = vignette ? (vignette.activeSelf ? "ON" : "OFF") : "ON";
+        string light = loader.Lighting.ToString();
+        if (loader.Lighting != PointCloudLoader.LightMode.Off && loader.LightingProgress < 1f) light += $" {loader.LightingProgress * 100f:F0}%";
         string msaa = loader.Msaa <= 1 ? "OFF" : loader.Msaa + "x";
         string data = System.IO.Path.GetFileNameWithoutExtension(loader.CurrentFile);
-        return $"FPS: {fps:F0}\nData: {data} (L-Grip)\nPoint Size: {loader.PointRadius} (X / Y)\nPoint Shape: {loader.Shape} (X + Y)\nTunneling: {tunneling} (A)\nMSAA: {msaa} (L-Stick click)\nPoints/Pixel: {(loader.PointsPerPixel > 0 ? loader.PointsPerPixel.ToString() : "ALL")} (R-Stick click)\nFar Thinning: {(loader.FarDistance > 0 ? loader.FarDistance + "m" : "OFF")} (R-Grip)\nJump: hold R-Trigger [{(jump ? jump.ModeName : "-")}] (+A)\nJump Back: L-Trigger\n(Press B to close)   v{Application.version}";
+        return $"FPS: {fps:F0}\nData: {data} (L-Grip)\nPoint Size: {loader.PointRadius} (X / Y)\nShape: {loader.Shape} (X + Y)   Light: {light} (A + B)\nTunneling: {tunneling} (A)\nMSAA: {msaa} (L-Stick click)\nPoints/Pixel: {(loader.PointsPerPixel > 0 ? loader.PointsPerPixel.ToString() : "ALL")} (R-Stick click)\nFar Thinning: {(loader.FarDistance > 0 ? loader.FarDistance + "m" : "OFF")} (R-Grip)\nJump: hold R-Trigger [{(jump ? jump.ModeName : "-")}] (+A)\nJump Back: L-Trigger\n(Press B to close)   v{Application.version}";
     }
 }

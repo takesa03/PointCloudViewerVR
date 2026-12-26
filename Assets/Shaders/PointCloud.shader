@@ -19,6 +19,10 @@ Shader "Custom/PointCloud" {
             // PointCloudLoader から渡される値
             StructuredBuffer<float3> _Positions; // 点の位置（Y-up、m）
             StructuredBuffer<float3> _Colors;    // 点の色（0〜255）
+            StructuredBuffer<uint> _Normals;     // 点の面の向き（PointNormals.Pack）
+            float _LightStrength; // 面の向きで付ける明暗の強さ（0 = なし、1 = 中）
+            float _LightReady;    // このブロックの面の向きが計算済みか（0〜1 で徐々に反映）
+            float3 _EyeCenter;    // 両目の中央。目ごとに表裏の判定が変わらないようにする
             float _HalfWidth;    // 四角形の半幅（ピクセル×距離）。ピクセル半幅 = _HalfWidth / dist
             float3 _CloudOffset; // 点群全体の平行移動
             int _BaseIndex;    // ブロックの先頭の点番号
@@ -47,6 +51,20 @@ Shader "Custom/PointCloud" {
                 float2( 1, -1), float2(-1,  1), float2( 1,  1)
             };
 
+            // 面の向きによる明るさ。水平な面を上から見ると約 1（写真の色のまま）、横向きの面や裏側は暗くなる
+            float SurfaceLight (uint id, float3 wpos) {
+                float strength = _LightStrength * _LightReady;
+                if (strength <= 0) return 1;
+                uint bits = _Normals[id];
+                float2 xz = float2(bits & 0xffff, bits >> 16) * (2.0 / 65535.0) - 1.0;
+                float3 n = normalize(float3(xz.x, 1.0 - abs(xz.x) - abs(xz.y), xz.y));
+                // 上向きにそろえてあるので、裏から見ているときは反転する。
+                // 地面を浅い角度で見たときに誤って裏返らないよう、水平な面ほど余裕を持たせる
+                if (dot(n, normalize(_EyeCenter - wpos)) < -0.25 * n.y) n = -n;
+                float light = 0.45 + 0.3 * (n.y * 0.5 + 0.5) + 0.32 * saturate(dot(n, float3(-0.4, 0.8, -0.45)));
+                return lerp(1, light, strength);
+            }
+
             // DX11 では PSIZE が効かないため、頂点シェーダーだけで画面に正対した四角形を作る
             // DrawProcedural は 点数×6 頂点で呼ばれる
             PointVertex vert (uint vid : SV_VertexID) {
@@ -55,7 +73,7 @@ Shader "Custom/PointCloud" {
                 float2 corner = kCorners[vid % 6];
 
                 float3 wpos = _Positions[id] + _CloudOffset;
-                o.color = half4(_Colors[id] * (1.0 / 255.0), 1);
+                o.color = half4(_Colors[id] * (1.0 / 255.0) * SurfaceLight(id, wpos), 1);
 
                 float4 c = UnityWorldToClipPos(wpos);
                 float dist = length(_WorldSpaceCameraPos - wpos);

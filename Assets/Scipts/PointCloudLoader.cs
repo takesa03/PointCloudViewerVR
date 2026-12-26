@@ -17,6 +17,25 @@ public class PointCloudLoader : MonoBehaviour {
         shape = (PointShape)(((int)shape + 1) % 3);
         Debug.Log($"PointShape -> {shape}");
     }
+    // 面の向きで付ける明暗。写真の色だけだと、地上から見た壁や木まで日なたの明るさになり、白っぽく見えるため
+    public enum LightMode { Off, Weak, Medium }
+    [SerializeField] LightMode lighting = LightMode.Medium;
+    public LightMode Lighting => lighting;
+    public void CycleLighting() {
+        lighting = (LightMode)(((int)lighting + 1) % 3);
+        Debug.Log($"Lighting -> {lighting}");
+    }
+    // 面の向きの計算の進み具合（0〜1）
+    public float LightingProgress => normals == null || normals.blockCount == 0 ? 1f : (float)normals.FinishedBlocks / normals.blockCount;
+    static readonly float[] LightStrengths = { 0f, 0.7f, 1f };
+    static readonly int NormalsId = Shader.PropertyToID("_Normals");
+    static readonly int LightStrengthId = Shader.PropertyToID("_LightStrength");
+    static readonly int LightReadyId = Shader.PropertyToID("_LightReady");
+    static readonly int EyeCenterId = Shader.PropertyToID("_EyeCenter");
+    PointNormals normals;
+    float[] lightReadyTime; // ブロックごとの、面の向きを GPU に送った時刻（まだなら負）
+    bool normalsLogged;
+
     static readonly int AlphaToMaskId = Shader.PropertyToID("_AlphaToMask");
 
     const int Float3Stride = 3 * sizeof(float);
@@ -26,7 +45,7 @@ public class PointCloudLoader : MonoBehaviour {
     static readonly int CloudOffsetId = Shader.PropertyToID("_CloudOffset");
 
     PtsReader.Result pts;
-    GraphicsBuffer gpuPositions, gpuColors;
+    GraphicsBuffer gpuPositions, gpuColors, gpuNormals;
     Material pointMaterial;
 
     // GPU に載っていて描画できる状態か
@@ -287,7 +306,38 @@ public class PointCloudLoader : MonoBehaviour {
         if (!pointMaterial) pointMaterial = new Material(pointShader);
         pointMaterial.SetBuffer(PositionsId, gpuPositions);
         pointMaterial.SetBuffer(ColorsId, gpuColors);
+
+        // 面の向きは時間がかかるので、表示を始めてから裏で計算し、できたブロックから反映する
+        gpuNormals = new GraphicsBuffer(GraphicsBuffer.Target.Structured, pts.Count, sizeof(uint));
+        pointMaterial.SetBuffer(NormalsId, gpuNormals);
+        lightReadyTime = new float[blocks.blocks.Length];
+        for (int i = 0; i < lightReadyTime.Length; i++) lightReadyTime[i] = -1f;
+        normalsLogged = false;
+        normals = null; // 視点を移し終えてから Update で始める
     }
+
+    // 計算が終わったブロックの面の向きを、1 フレームに少しずつ GPU へ送る
+    void UpdateNormals() {
+        if (normals == null) {
+            if (IsLoading || lighting == LightMode.Off || lightReadyTime == null || normalsLogged) return;
+            var cam = Camera.main;
+            normals = new PointNormals(pts.positions, blocks.blocks, WorldToCloud(cam ? cam.transform.position : xrRig.position));
+        }
+        int budget = 500000;
+        while (budget > 0 && normals.TryTake(out int i)) {
+            var b = blocks.blocks[i];
+            gpuNormals.SetData(normals.packed, b.start, b.start, b.count);
+            lightReadyTime[i] = Time.unscaledTime;
+            uploadedNormals++;
+            budget -= b.count;
+        }
+        if (uploadedNormals < normals.blockCount) return;
+        Debug.Log($"Normals: {pts.Count} points in {normals.Seconds:F1}s");
+        normalsLogged = true;
+        normals = null; // 計算用の配列を手放す
+        uploadedNormals = 0;
+    }
+    int uploadedNormals;
 
     static GraphicsBuffer ToGpu(Vector3[] data) {
         var buffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, data.Length, Float3Stride);
@@ -298,13 +348,19 @@ public class PointCloudLoader : MonoBehaviour {
     void ReleaseBuffers() {
         gpuPositions?.Release();
         gpuColors?.Release();
-        gpuPositions = gpuColors = null;
+        gpuNormals?.Release();
+        gpuPositions = gpuColors = gpuNormals = null;
+        normals?.Cancel();
+        normals = null;
+        lightReadyTime = null;
+        uploadedNormals = 0;
     }
 
     // 通常の不透明描画の流れで描く（OnRenderObject だと最後に描かれ、UI パネルを上書きしてしまう）
     void Update() {
         if (!HasData) return;
         KeepNearOrigin();
+        UpdateNormals();
         DrawBlocks();
     }
 
@@ -334,6 +390,8 @@ public class PointCloudLoader : MonoBehaviour {
         int drawn = 0;
         pointMaterial.SetFloat(HalfWidthId, PointRadius);
         pointMaterial.SetVector(CloudOffsetId, offset);
+        pointMaterial.SetVector(EyeCenterId, eye);
+        pointMaterial.SetFloat(LightStrengthId, LightStrengths[(int)lighting]);
         SetKeyword("POINT_CIRCLE", shape == PointShape.Circle);
         SetKeyword("POINT_SPHERE", shape == PointShape.Sphere);
         pointMaterial.SetFloat(AlphaToMaskId, shape != PointShape.Square && msaa > 1 ? 1f : 0f);
@@ -366,6 +424,7 @@ public class PointCloudLoader : MonoBehaviour {
             int count = Mathf.Max(1, Mathf.CeilToInt(exact));
             var mp = blockProps[i];
             mp.SetInteger("_BaseIndex", b.start);
+            mp.SetFloat(LightReadyId, lightReadyTime[i] < 0f ? 0f : Mathf.Clamp01(Time.unscaledTime - lightReadyTime[i])); // 1 秒かけて反映
             mp.SetFloat("_SizeScale", sizeScale);
             mp.SetFloat("_DrawCount", f < 1f ? exact : 1e9f); // 間引きの境目の点を徐々に縮めて、増減を目立たなくする
             // 1点 = 三角形2枚（6頂点）の四角形。頂点シェーダーで SV_VertexID から角を計算する
