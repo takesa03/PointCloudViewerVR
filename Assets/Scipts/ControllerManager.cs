@@ -68,6 +68,10 @@ public class ControllerManager : MonoBehaviour {
     private InputAction msaaAction;
     private InputAction densityAction;
     private InputAction farAction;
+    // 点群の種類ごとの表示：右グリップを握ったまま A／1 で元の点群、右グリップ + B／2 で補った壁の点。
+    // 右グリップだけを押して離したときは、これまでどおり遠景の間引きを切り替える
+    private InputAction originalAction, wallsAction;
+    private bool farHeld;
 
     void Awake() {
         smallerAction = new InputAction("Smaller", InputActionType.Button);
@@ -107,6 +111,12 @@ public class ControllerManager : MonoBehaviour {
         farAction = new InputAction("CycleFarDistance", InputActionType.Button);
         farAction.AddBinding("<XRController>{RightHand}/{GripButton}");
         farAction.AddBinding("<Keyboard>/f");
+
+        originalAction = new InputAction("ToggleOriginal", InputActionType.Button);
+        originalAction.AddBinding("<Keyboard>/1");
+
+        wallsAction = new InputAction("ToggleWalls", InputActionType.Button);
+        wallsAction.AddBinding("<Keyboard>/2");
 
         selectorAction = new InputAction("OpenSelector", InputActionType.Button);
         selectorAction.AddBinding("<XRController>{LeftHand}/{GripButton}");
@@ -163,6 +173,8 @@ public class ControllerManager : MonoBehaviour {
         msaaAction.Enable();
         densityAction.Enable();
         farAction.Enable();
+        originalAction.Enable();
+        wallsAction.Enable();
         selectorAction.Enable();
         navAction.Enable();
         confirmAction.Enable();
@@ -179,6 +191,8 @@ public class ControllerManager : MonoBehaviour {
         msaaAction.Disable();
         densityAction.Disable();
         farAction.Disable();
+        originalAction.Disable();
+        wallsAction.Disable();
         selectorAction.Disable();
         navAction.Disable();
         confirmAction.Disable();
@@ -214,6 +228,7 @@ public class ControllerManager : MonoBehaviour {
         if (!loader.HasData) return;
 
         if (selectorAction.WasPressedThisFrame()) {
+            farHeld = false;
             OpenSelector();
             return;
         }
@@ -221,6 +236,22 @@ public class ControllerManager : MonoBehaviour {
         // ジャンプ先を狙っている間の A は、着地のしかたの切り替え（JumpLocomotion）に使う
         bool aiming = jump && jump.Aiming;
         bool pressA = vignetteAction.WasPressedThisFrame(), pressB = toggleAction.WasPressedThisFrame();
+        if (farAction.WasPressedThisFrame()) farHeld = true;
+        bool gripA = false, gripB = false;
+        if (!aiming && farAction.IsPressed()) {
+            gripA = pressA;
+            gripB = pressB;
+            pressA = pressB = false;
+        }
+        if (gripA || originalAction.WasPressedThisFrame()) {
+            loader.ToggleOriginal();
+            ShowInfoPanel();
+        }
+        if (gripB || wallsAction.WasPressedThisFrame()) {
+            loader.ToggleWalls();
+            ShowInfoPanel();
+        }
+        if (gripA || gripB) farHeld = false; // グリップを離したときに、遠景の間引きを切り替えない
         bool both = !aiming && ((pressA && toggleAction.IsPressed()) || (pressB && vignetteAction.IsPressed()));
         if (both) {
             // 先に押した A でトンネリングが変わっていたら元に戻す
@@ -245,7 +276,8 @@ public class ControllerManager : MonoBehaviour {
             ShowInfoPanel();
         }
 
-        if (farAction.WasPressedThisFrame()) {
+        if (farHeld && farAction.WasReleasedThisFrame()) {
+            farHeld = false;
             loader.CycleFarDistance();
             ShowInfoPanel();
         }
@@ -490,6 +522,6 @@ public class ControllerManager : MonoBehaviour {
         if (loader.Lighting != PointCloudLoader.LightMode.Off && loader.LightingProgress < 1f) light += $" {loader.LightingProgress * 100f:F0}%";
         string msaa = loader.Msaa <= 1 ? "OFF" : loader.Msaa + "x";
         string data = System.IO.Path.GetFileNameWithoutExtension(loader.CurrentFile);
-        return $"FPS: {fps:F0}\nData: {data} (L-Grip)\nPoint Size: {loader.PointRadius} (X / Y)\nShape: {loader.Shape} (X + Y)   Light: {light} (A + B)\nTunneling: {tunneling} (A)\nMSAA: {msaa} (L-Stick click)\nPoints/Pixel: {(loader.PointsPerPixel > 0 ? loader.PointsPerPixel.ToString() : "ALL")} (R-Stick click)\nFar Thinning: {(loader.FarDistance > 0 ? loader.FarDistance + "m" : "OFF")} (R-Grip)\nJump: hold R-Trigger [{(jump ? jump.ModeName : "-")}] (+A)\nJump Back: L-Trigger\n(Press B to close)   v{Application.version}";
+        return $"FPS: {fps:F0}\nData: {data} (L-Grip)\nPoint Size: {loader.PointRadius} (X / Y)\nShape: {loader.Shape} (X + Y)   Light: {light} (A + B)\nOriginal: {(loader.ShowOriginal ? "ON" : "OFF")} (R-Grip + A)   Walls: {(!loader.HasWalls ? "none" : loader.ShowWalls ? "ON" : "OFF")} (R-Grip + B)\nTunneling: {tunneling} (A)   MSAA: {msaa} (L-Stick click)\nPoints/Pixel: {(loader.PointsPerPixel > 0 ? loader.PointsPerPixel.ToString() : "ALL")} (R-Stick click)\nFar Thinning: {(loader.FarDistance > 0 ? loader.FarDistance + "m" : "OFF")} (R-Grip)\nJump: hold R-Trigger [{(jump ? jump.ModeName : "-")}] (+A)\nJump Back: L-Trigger\n(Press B to close)   v{Application.version}";
     }
 }

@@ -17,6 +17,7 @@ public class LoadProgress {
 //   本体   : positions (float3 × 点数, Y-up) / colors (float3 × 点数, ファイルの値そのまま)
 public static class PcbFile {
     public const string Extension = ".pcb";
+    public const string WallExtension = ".wall"; // 計算で補った建物の壁の点。中身は .pcb と同じ形式で、同名の点群と一緒に読む
     const uint Magic = 0x31424350; // "PCB1"
     const int Version = 1;
     const int Chunk = 1 << 22;     // 一度に読み書きする点数（約48MB）
