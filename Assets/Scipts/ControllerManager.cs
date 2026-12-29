@@ -71,6 +71,9 @@ public class ControllerManager : MonoBehaviour {
     // 点群の種類ごとの表示：右グリップを握ったまま A／1 で元の点群、右グリップ + B／2 で補った壁の点。
     // 右グリップだけを押して離したときは、これまでどおり遠景の間引きを切り替える
     private InputAction originalAction, wallsAction;
+    // ジャンプで立ったときの目の高さ：右グリップを握ったまま X／3 で低く、右グリップ + Y／4 で高く（0.1 m ずつ）
+    private InputAction eyeLowerAction, eyeHigherAction;
+    const float EyeHeightStep = 0.1f;
     private bool farHeld;
 
     void Awake() {
@@ -117,6 +120,12 @@ public class ControllerManager : MonoBehaviour {
 
         wallsAction = new InputAction("ToggleWalls", InputActionType.Button);
         wallsAction.AddBinding("<Keyboard>/2");
+
+        eyeLowerAction = new InputAction("EyeLower", InputActionType.Button);
+        eyeLowerAction.AddBinding("<Keyboard>/3");
+
+        eyeHigherAction = new InputAction("EyeHigher", InputActionType.Button);
+        eyeHigherAction.AddBinding("<Keyboard>/4");
 
         selectorAction = new InputAction("OpenSelector", InputActionType.Button);
         selectorAction.AddBinding("<XRController>{LeftHand}/{GripButton}");
@@ -175,6 +184,8 @@ public class ControllerManager : MonoBehaviour {
         farAction.Enable();
         originalAction.Enable();
         wallsAction.Enable();
+        eyeLowerAction.Enable();
+        eyeHigherAction.Enable();
         selectorAction.Enable();
         navAction.Enable();
         confirmAction.Enable();
@@ -193,6 +204,8 @@ public class ControllerManager : MonoBehaviour {
         farAction.Disable();
         originalAction.Disable();
         wallsAction.Disable();
+        eyeLowerAction.Disable();
+        eyeHigherAction.Disable();
         selectorAction.Disable();
         navAction.Disable();
         confirmAction.Disable();
@@ -282,7 +295,7 @@ public class ControllerManager : MonoBehaviour {
             ShowInfoPanel();
         }
 
-        UpdatePointSize();
+        if (!UpdateEyeHeight()) UpdatePointSize();
 
         // 以前は開く処理と閉じる処理が同時に動いていたため、開閉の切り替えにする
         if (pressB && !both) {
@@ -292,6 +305,24 @@ public class ControllerManager : MonoBehaviour {
                 ShowInfoPanel();
             }
         }
+    }
+
+    // 目の高さを変える。右グリップと X/Y を組み合わせている間は true（点の大きさは変えない）
+    private bool UpdateEyeHeight() {
+        if (!jump) return false;
+        bool grip = farAction.IsPressed() && !jump.Aiming;
+        bool x = smallerAction.IsPressed(), y = largerAction.IsPressed();
+        float dir = 0f;
+        if (eyeLowerAction.WasPressedThisFrame() || (grip && !y && smallerAction.WasPressedThisFrame())) dir = -1f;
+        if (eyeHigherAction.WasPressedThisFrame() || (grip && !x && largerAction.WasPressedThisFrame())) dir = 1f;
+        if (dir != 0f) {
+            jump.ChangeEyeHeight(dir * EyeHeightStep);
+            ShowInfoPanel();
+        }
+        if (!grip || !(x || y)) return false;
+        farHeld = false;   // グリップを離したときに、遠景の間引きを切り替えない
+        sizeLocked = true; // 先にグリップを離しても、X/Y を離すまで点の大きさを変えない
+        return true;
     }
 
     // X/Y：押すたびに少しずつ、長押しで連続して点の大きさを変える。同時押しで点の形を切り替える
@@ -522,6 +553,6 @@ public class ControllerManager : MonoBehaviour {
         if (loader.Lighting != PointCloudLoader.LightMode.Off && loader.LightingProgress < 1f) light += $" {loader.LightingProgress * 100f:F0}%";
         string msaa = loader.Msaa <= 1 ? "OFF" : loader.Msaa + "x";
         string data = System.IO.Path.GetFileNameWithoutExtension(loader.CurrentFile);
-        return $"FPS: {fps:F0}\nData: {data} (L-Grip)\nPoint Size: {loader.PointRadius} (X / Y)\nShape: {loader.Shape} (X + Y)   Light: {light} (A + B)\nOriginal: {(loader.ShowOriginal ? "ON" : "OFF")} (R-Grip + A)   Walls: {(!loader.HasWalls ? "none" : loader.ShowWalls ? "ON" : "OFF")} (R-Grip + B)\nTunneling: {tunneling} (A)   MSAA: {msaa} (L-Stick click)\nPoints/Pixel: {(loader.PointsPerPixel > 0 ? loader.PointsPerPixel.ToString() : "ALL")} (R-Stick click)\nFar Thinning: {(loader.FarDistance > 0 ? loader.FarDistance + "m" : "OFF")} (R-Grip)\nJump: hold R-Trigger [{(jump ? jump.ModeName : "-")}] (+A)\nJump Back: L-Trigger\n(Press B to close)   v{Application.version}";
+        return $"FPS: {fps:F0}\nData: {data} (L-Grip)\nPoint Size: {loader.PointRadius} (X / Y)\nShape: {loader.Shape} (X + Y)   Light: {light} (A + B)\nOriginal: {(loader.ShowOriginal ? "ON" : "OFF")} (R-Grip + A)   Walls: {(!loader.HasWalls ? "none" : loader.ShowWalls ? "ON" : "OFF")} (R-Grip + B)\nTunneling: {tunneling} (A)   MSAA: {msaa} (L-Stick click)\nPoints/Pixel: {(loader.PointsPerPixel > 0 ? loader.PointsPerPixel.ToString() : "ALL")} (R-Stick click)\nFar Thinning: {(loader.FarDistance > 0 ? loader.FarDistance + "m" : "OFF")} (R-Grip)\nJump: hold R-Trigger [{(jump ? jump.ModeName : "-")}] (+A)\nJump Back: L-Trigger   Eye: {(jump ? jump.EyeHeight.ToString("F1") : "-")}m (R-Grip + X/Y)\n(Press B to close)   v{Application.version}";
     }
 }

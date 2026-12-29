@@ -10,11 +10,11 @@ public class PointCloudLoader : MonoBehaviour {
     [Range(0, MaxPointRadius)] public float PointRadius = 400; // 点の半幅（1m 先でのピクセル数）
 
     // 点の形
-    public enum PointShape { Square, Circle, Sphere }
+    public enum PointShape { Square, Circle, Sphere, Cube }
     [SerializeField] PointShape shape = PointShape.Square;
     public PointShape Shape => shape;
     public void CycleShape() {
-        shape = (PointShape)(((int)shape + 1) % 3);
+        shape = (PointShape)(((int)shape + 1) % 4);
         Debug.Log($"PointShape -> {shape}");
     }
     // 面の向きで付ける明暗。写真の色だけだと、地上から見た壁や木まで日なたの明るさになり、白っぽく見えるため
@@ -334,6 +334,10 @@ public class PointCloudLoader : MonoBehaviour {
         return found;
     }
 
+    // p の足元に見えている表面の高さ（点の中心の高さ）
+    public float SurfaceHeight(Vector3 p) =>
+        PointPicker.SurfaceHeight(layers[0].pts.positions, layers[0].blocks, p - transform.position) + transform.position.y;
+
     // 読み込んだデータの範囲の中央が正面に見えるよう、データの手前上空へ視点を移す
     void FrameData() {
         var cam = Camera.main;
@@ -462,7 +466,9 @@ public class PointCloudLoader : MonoBehaviour {
         pointMaterial.SetFloat(LightStrengthId, LightStrengths[(int)lighting]);
         SetKeyword("POINT_CIRCLE", shape == PointShape.Circle);
         SetKeyword("POINT_SPHERE", shape == PointShape.Sphere);
-        pointMaterial.SetFloat(AlphaToMaskId, shape != PointShape.Square && msaa > 1 ? 1f : 0f);
+        SetKeyword("POINT_CUBE", shape == PointShape.Cube);
+        // キューブは実際の面なので、縁は MSAA だけでなめらかになる
+        pointMaterial.SetFloat(AlphaToMaskId, (shape == PointShape.Circle || shape == PointShape.Sphere) && msaa > 1 ? 1f : 0f);
         for (int i = 0; i < layers.Count; i++) {
             if (!IsShown(i)) continue;
             drawn += DrawLayer(layers[i], eye, focal, offset);
@@ -511,7 +517,11 @@ public class PointCloudLoader : MonoBehaviour {
             mp.SetFloat("_SizeScale", sizeScale);
             mp.SetFloat("_DrawCount", f < 1f ? exact : 1e9f); // 間引きの境目の点を徐々に縮めて、増減を目立たなくする
             // 1点 = 三角形2枚（6頂点）の四角形。頂点シェーダーで SV_VertexID から角を計算する
-            Graphics.DrawProcedural(pointMaterial, wb, MeshTopology.Triangles, count * 6, 1, null, mp);
+            // キューブは見える 3 面（18頂点）。いちばん近い点でも小さくしか映らないブロックは、四角 1 枚で済ませる
+            bool cube = shape == PointShape.Cube && PointRadius * sizeScale >= 1.5f * d;
+            int verts = cube ? 18 : 6;
+            mp.SetInteger("_VertsPerPoint", verts);
+            Graphics.DrawProcedural(pointMaterial, wb, MeshTopology.Triangles, count * verts, 1, null, mp);
             drawn += count;
         }
         return drawn;

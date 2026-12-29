@@ -10,8 +10,8 @@ Shader "Custom/PointCloud" {
             AlphaToMask [_AlphaToMask]
             CGPROGRAM
             #pragma target 5.0
-            // 点の形：なし = 四角、円、球（四角のときに余計な処理が入らないよう、別々にコンパイルする）
-            #pragma multi_compile_local _ POINT_CIRCLE POINT_SPHERE
+            // 点の形：なし = 四角、円、球、キューブ（四角のときに余計な処理が入らないよう、別々にコンパイルする）
+            #pragma multi_compile_local _ POINT_CIRCLE POINT_SPHERE POINT_CUBE
             #pragma vertex vert
             #pragma fragment frag
             #include "UnityCG.cginc"
@@ -27,6 +27,7 @@ Shader "Custom/PointCloud" {
             float3 _CloudOffset; // 点群全体の平行移動
             int _BaseIndex;    // ブロックの先頭の点番号
             float _SizeScale;  // 間引いた分を補う点の拡大率
+            int _VertsPerPoint; // キューブのとき：18 = 見える 3 面、6 = 小さくしか映らないブロックを四角で描く
             float _DrawCount;  // このブロックで描く点数（小数）。末尾の点ほど小さくしてフェードさせる
 
             struct PointVertex {
@@ -65,11 +66,32 @@ Shader "Custom/PointCloud" {
                 return lerp(1, light, strength);
             }
 
+        #if defined(POINT_CUBE)
+            // キューブ：向きは空間に固定（各面が X・Y・Z 軸を向く）。1 つの視点から見えるのは最大 3 面なので、その 3 面だけを作る
+            // 辺の長さは、いろいろな向きから見た平均の面積が四角とほぼ同じになるよう 0.8 倍にする
+            float3 CubeCorner (float3 center, float halfSize, uint face, float2 corner, out float shade) {
+                float3 side = _WorldSpaceCameraPos - center;
+                side = float3(side.x < 0 ? -1 : 1, side.y < 0 ? -1 : 1, side.z < 0 ? -1 : 1); // 視点のある側の面
+                float3 p;
+                if (face == 0)      { p = float3(corner.x, side.y, corner.y); shade = side.y > 0 ? 1.0 : 0.6; } // 上は写真の色のまま
+                else if (face == 1) { p = float3(side.x, corner.x, corner.y); shade = side.x > 0 ? 0.8 : 0.9; }
+                else                { p = float3(corner.x, corner.y, side.z); shade = side.z > 0 ? 0.76 : 0.94; }
+                return center + p * halfSize * 0.8;
+            }
+        #endif
+
             // DX11 では PSIZE が効かないため、頂点シェーダーだけで画面に正対した四角形を作る
-            // DrawProcedural は 点数×6 頂点で呼ばれる
+            // DrawProcedural は 点数×6（キューブは 18）頂点で呼ばれる
             PointVertex vert (uint vid : SV_VertexID) {
                 PointVertex o;
-                uint id = (uint)_BaseIndex + vid / 6;
+            #if defined(POINT_CUBE)
+                uint verts = (uint)max(_VertsPerPoint, 6);
+                uint face = (vid % verts) / 6;
+            #else
+                const uint verts = 6; // 四角形 1 枚
+            #endif
+                uint index = vid / verts;
+                uint id = (uint)_BaseIndex + index;
                 float2 corner = kCorners[vid % 6];
 
                 float3 wpos = _Positions[id] + _CloudOffset;
@@ -78,10 +100,27 @@ Shader "Custom/PointCloud" {
                 float4 c = UnityWorldToClipPos(wpos);
                 float dist = length(_WorldSpaceCameraPos - wpos);
                 // 間引きの境目：描く範囲の末尾 15% の点は、末尾に近いほど小さくする
-                float local = (float)(vid / 6);
+                float local = (float)index;
                 float fade = saturate((_DrawCount - local) / max(_DrawCount * 0.15, 1.0));
                 float r = _HalfWidth * _SizeScale / max(dist, 0.001) * fade;
                 r = max(r, 0.5); // 最低1ピクセル
+            #if defined(POINT_CUBE)
+                if (verts > 6 && r >= 1.5) {
+                    // ピクセル半径 → m。視線の中心からの角度によらず同じ大きさにする（頭を回しても変わらない）
+                    // 視点までの距離を使わずに求める（使うと、計算の誤差で面の高さが頭の動きにつれて揺れる）
+                    float halfSize = _HalfWidth * _SizeScale * fade / (abs(UNITY_MATRIX_P._m11) * _ScreenParams.y * 0.5);
+                    float shade;
+                    o.pos = UnityWorldToClipPos(CubeCorner(wpos, halfSize, face, corner, shade));
+                    // 向きがそろっているので、同じ高さの点は面がぴったり重なり、どちらが手前か定まらずにチラつく。
+                    // 点ごとに決まった値で、視点までの距離の最大 0.05% だけ手前にあることにして、順番を固定する（形は変わらない）
+                    float order = ((id * 2654435769u) >> 8) * (1.0 / 16777216.0);
+                    o.pos.z += UNITY_MATRIX_P._m23 * order * 0.0005;
+                    o.color.rgb *= lerp(1, shade, saturate((r - 1.5) / 2.5)); // 小さい点は陰影を弱める
+                    return o;
+                }
+                // ごく小さい点は面が欠けて抜けるので、四角のまま描く（残りの 2 面は点につぶして消す）
+                if (face > 0) { o.pos = c; return o; }
+            #endif
                 // ロールなし：鉛直上向きが画面上でどちらを向くかを求め、四角形の縦をそれに合わせる
                 // （首を傾けても点の四角形は傾かない。真下・真上を見たときは画面の上を使う）
                 float4 c2 = UnityWorldToClipPos(wpos + float3(0, 0.01 * dist, 0));

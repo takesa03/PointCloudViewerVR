@@ -60,6 +60,24 @@ public static class PointPicker {
         return top > float.MinValue;
     }
 
+    // p の足元に見えている表面の高さ。光線で拾った 1 点だけだと、まわりより低い点のときに目の高さが足りなくなるので、
+    // まわりの点（水平 0.75 m、上下 0.6 m 以内）の高い方から 1 割の高さを採る。点が少なければ p の高さのまま
+    public static float SurfaceHeight(Vector3[] pos, PointBlocks blocks, Vector3 p) {
+        const float radius = 0.75f, range = 0.6f;
+        var heights = new List<float>();
+        foreach (var b in blocks.blocks) {
+            if (b.bounds.min.x > p.x + radius || b.bounds.max.x < p.x - radius ||
+                b.bounds.min.z > p.z + radius || b.bounds.max.z < p.z - radius) continue;
+            for (int i = b.start, end = b.start + b.count; i < end; i++) {
+                float dx = pos[i].x - p.x, dz = pos[i].z - p.z;
+                if (dx * dx + dz * dz <= radius * radius && Mathf.Abs(pos[i].y - p.y) <= range) heights.Add(pos[i].y);
+            }
+        }
+        if (heights.Count < 5) return p.y;
+        heights.Sort();
+        return Mathf.Max(p.y, heights[(int)(heights.Count * 0.9f)]);
+    }
+
     static float Tolerance(float distance, float spacing) =>
         Mathf.Max(MinTolerance, spacing, distance * AngularTolerance);
 

@@ -46,6 +46,20 @@ public class JumpLocomotion : MonoBehaviour, ITunnelingVignetteProvider {
     public string ModeName => standAtTarget ? "Ground" : "Above";
     public bool Aiming => aiming;
 
+    // 目の高さ。変えると今の視点もその分だけ上下し、次からの着地（Ground）にも使う。次に起動したときも引き継ぐ
+    const string EyeHeightKey = "EyeHeight";
+    const float MinEyeHeight = 0.5f, MaxEyeHeight = 3f;
+    public float EyeHeight => eyeHeight;
+    public void ChangeEyeHeight(float delta) {
+        if (pending) return; // 移動の途中
+        float value = Mathf.Clamp(Mathf.Round((eyeHeight + delta) * 10f) / 10f, MinEyeHeight, MaxEyeHeight);
+        rig.position += Vector3.up * (value - eyeHeight);
+        eyeHeight = value;
+        PlayerPrefs.SetFloat(EyeHeightKey, value);
+        PlayerPrefs.Save();
+        Debug.Log($"EyeHeight -> {value:F1} m");
+    }
+
     InputAction jumpAction, backAction, modeAction;
     readonly List<Vector3> history = new List<Vector3>(); // ジャンプ前の頭の位置（点群の座標）
     string historyFile;
@@ -59,6 +73,7 @@ public class JumpLocomotion : MonoBehaviour, ITunnelingVignetteProvider {
     Material material;
 
     void Awake() {
+        eyeHeight = Mathf.Clamp(PlayerPrefs.GetFloat(EyeHeightKey, eyeHeight), MinEyeHeight, MaxEyeHeight);
         jumpAction = new InputAction("Jump", InputActionType.Button);
         jumpAction.AddBinding("<XRController>{RightHand}/{TriggerButton}");
         jumpAction.AddBinding("<Keyboard>/j");
@@ -139,7 +154,7 @@ public class JumpLocomotion : MonoBehaviour, ITunnelingVignetteProvider {
     // ジャンプ後の目の位置。指した場所に立つか、手前の上空（そのまま前を見れば、指した場所がやや下に見える）
     Vector3 Landing(Vector3 t) {
         // 点は中心から上にもはみ出して見えるので、その分も足して、見えている表面からの高さにする
-        if (standAtTarget) return t + Vector3.up * (eyeHeight + loader.PointHalfSize);
+        if (standAtTarget) return new Vector3(t.x, loader.SurfaceHeight(t) + eyeHeight + loader.PointHalfSize, t.z);
         Vector3 from = head.position;
         float dist = Vector3.Distance(from, t);
         Vector3 dir = (t - from) / Mathf.Max(dist, 1e-3f);
@@ -236,7 +251,7 @@ public class JumpLocomotion : MonoBehaviour, ITunnelingVignetteProvider {
         Vector3 topPos = target + Vector3.up * h;
         pole.SetPosition(0, target);
         pole.SetPosition(1, topPos);
-        label.text = (endDist >= 1000f ? $"{endDist / 1000f:F1} km" : $"{endDist:F0} m") + $"\n<size=40>{ModeName} (A)</size>";
+        label.text = (endDist >= 1000f ? $"{endDist / 1000f:F1} km" : $"{endDist:F0} m") + $"\n<size=40>{ModeName}{(standAtTarget ? $" {eyeHeight:F1} m" : "")} (A)</size>";
         label.characterSize = endDist * 0.005f;
         label.transform.position = topPos + Vector3.up * (r * 0.3f);
         label.transform.rotation = Quaternion.LookRotation(label.transform.position - head.position, Vector3.up);
