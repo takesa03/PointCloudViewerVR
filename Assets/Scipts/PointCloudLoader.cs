@@ -75,7 +75,7 @@ public class PointCloudLoader : MonoBehaviour {
             normalsDone = false;
         }
     }
-    readonly List<Layer> layers = new List<Layer>(); // [0] = 元の点群、[1] = 補った壁の点（ファイルがあるときだけ）
+    readonly List<Layer> layers = new List<Layer>(); // [0] = 元の点群、[1] 以降 = 補った壁と水面の点（ファイルがあるときだけ）
     Material pointMaterial;
 
     // GPU に載っていて描画できる状態か
@@ -247,21 +247,24 @@ public class PointCloudLoader : MonoBehaviour {
                 if (!this) return;
             }
 
-            // 同名の .wall（変換ツールが補った壁の点）があれば一緒に読む。読めなくても元の点群は表示する
-            Layer walls = null;
-            string wallPath = Path.ChangeExtension(path, PcbFile.WallExtension);
-            if (File.Exists(wallPath)) {
+            // 同名の .wall / .water（変換ツールが補った壁と水面の点）があれば一緒に読む。読めなくても元の点群は表示する
+            var extras = new List<Layer>();
+            foreach (var (ext, label) in new[] { (PcbFile.WallExtension, "walls"), (PcbFile.WaterExtension, "water") }) {
+                string extraPath = Path.ChangeExtension(path, ext);
+                if (!File.Exists(extraPath)) continue;
                 try {
-                    prog.Set("Reading walls", 0f);
-                    walls = await System.Threading.Tasks.Task.Run(() => {
-                        var r = PcbFile.Load(wallPath);
+                    prog.Set("Reading " + label, 0f);
+                    var extra = await System.Threading.Tasks.Task.Run(() => {
+                        var r = PcbFile.Load(extraPath);
                         var b = Mathf.Approximately(r.cellSize, cell) ? r.blocks : PointBlocks.Build(r.pts, cell, null);
-                        return new Layer { name = "walls", pts = r.pts, blocks = b };
+                        return new Layer { name = label, pts = r.pts, blocks = b };
                     });
-                    if (walls.pts.Count == 0) walls = null;
-                    else Debug.Log($"Loaded {walls.pts.Count} wall points from {Path.GetFileName(wallPath)}");
+                    if (extra.pts.Count > 0) {
+                        extras.Add(extra);
+                        Debug.Log($"Loaded {extra.pts.Count} {label} points from {Path.GetFileName(extraPath)}");
+                    }
                 } catch (System.Exception e) {
-                    Debug.LogWarning($"Could not load {wallPath}: {e.Message}");
+                    Debug.LogWarning($"Could not load {extraPath}: {e.Message}");
                 }
                 if (!this) return;
             }
@@ -270,8 +273,8 @@ public class PointCloudLoader : MonoBehaviour {
             await System.Threading.Tasks.Task.Yield(); // 表示を更新してから重い転送を行う
             if (!this) return;
             layers.Add(new Layer { name = "original", pts = loaded, blocks = built });
-            if (walls != null) layers.Add(walls);
-            else ShowOriginal = true; // 元の点群しかないのに消えたままだと、読み込みに失敗したように見える
+            layers.AddRange(extras);
+            if (extras.Count == 0) ShowOriginal = true; // 元の点群しかないのに消えたままだと、読み込みに失敗したように見える
             if (isActiveAndEnabled) Upload();
             FrameData();
             Debug.Log($"Ready in {Time.realtimeSinceStartup - t0:F1}s");
@@ -328,7 +331,7 @@ public class PointCloudLoader : MonoBehaviour {
     }
 
     public bool HighestAround(Vector3 center, float radius, out float top) {
-        // 壁の点は屋根より高くならないので、元の点群だけ調べればよい（隠していても、ぶつからない高さにする）
+        // 壁や水面の点は元の点群より高くならないので、元の点群だけ調べればよい（隠していても、ぶつからない高さにする）
         bool found = PointPicker.HighestAround(layers[0].pts.positions, layers[0].blocks, center - transform.position, radius, out top);
         top += transform.position.y;
         return found;
